@@ -13,5 +13,10 @@
   "readOnly": "Viteza acestui ventilator doar se poate citi",
   "setupNeeded": "Controlul vitezei necesită o configurare unică: sudo %1 install",
   "failed": "Viteza nu a putut fi setată: %1",
-  "fanCount": { "one": "%1 ventilator", "few": "%1 ventilatoare", "other": "%1 de ventilatoare" }
+  "fanCount": {
+    "one": "%1 ventilator",
+    "few": "%1 ventilatoare",
+    "other": "%1 de ventilatoare"
+  },
+  "keys": "↑↓ selectare · ←→ viteză · Enter/A automat · Tab panoul următor"
 }

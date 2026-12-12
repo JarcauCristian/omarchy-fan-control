@@ -3,8 +3,9 @@
 Omarchy bar widget that detects the fans in the machine, shows their speed, and
 sets them manually or back to automatic.
 
-- Left click: popup with each fan's RPM, mode, a 0–100% slider and an Auto button
+- Left click (or Tab from another bar panel): panel with each fan's RPM, mode, a 0–100% slider and an Auto button
 - Right click: every fan back to automatic
+- Keys in the panel: ↑↓ select a fan, ←→ change speed by 5%, Enter/A back to auto, R refresh, Tab/Shift+Tab next/previous bar panel, Esc close
 
 ## Backends (`bin/fanctl`)
 

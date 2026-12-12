@@ -14,13 +14,12 @@
   },
   "barWidget": {
     "displayName": "Fans",
-    "description": "Fan speeds in the bar, with per-fan speed control in a popup.",
+    "description": "Fan icon in the bar, with per-fan speed control in a keyboard panel.",
     "category": "System",
     "allowMultiple": false,
     "defaultSection": "right",
     "defaults": {
-      "refreshIntervalSec": 5,
-      "showRpm": false
+      "refreshIntervalSec": 5
     },
     "schema": [
       {
@@ -31,12 +30,6 @@
         "max": 300,
         "step": 1,
         "defaultValue": 5
-      },
-      {
-        "key": "showRpm",
-        "type": "boolean",
-        "label": "Show RPM in the bar",
-        "defaultValue": false
       }
     ]
   }
