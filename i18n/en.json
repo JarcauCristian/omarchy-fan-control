@@ -1,0 +1,17 @@
+{
+  "title": "Fans",
+  "tooltip": "Fans: %1",
+  "tooltip.none": "No fans detected",
+  "none": "No fans detected on this machine.",
+  "rpm": "%1 RPM",
+  "mode.auto": "Automatic",
+  "mode.manual": "Manual %1%",
+  "mode.full": "Full speed",
+  "mode.unknown": "Unknown",
+  "auto": "Auto",
+  "allAuto": "All fans to auto",
+  "readOnly": "Speed is read-only on this fan",
+  "setupNeeded": "Speed control needs a one-time setup: sudo %1 install",
+  "failed": "Could not set fan speed: %1",
+  "fanCount": { "one": "%1 fan", "other": "%1 fans" }
+}

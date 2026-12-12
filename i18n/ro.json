@@ -1,0 +1,17 @@
+{
+  "title": "Ventilatoare",
+  "tooltip": "Ventilatoare: %1",
+  "tooltip.none": "Niciun ventilator detectat",
+  "none": "Niciun ventilator detectat pe acest sistem.",
+  "rpm": "%1 RPM",
+  "mode.auto": "Automat",
+  "mode.manual": "Manual %1%",
+  "mode.full": "Viteză maximă",
+  "mode.unknown": "Necunoscut",
+  "auto": "Auto",
+  "allAuto": "Toate ventilatoarele pe automat",
+  "readOnly": "Viteza acestui ventilator doar se poate citi",
+  "setupNeeded": "Controlul vitezei necesită o configurare unică: sudo %1 install",
+  "failed": "Viteza nu a putut fi setată: %1",
+  "fanCount": { "one": "%1 ventilator", "few": "%1 ventilatoare", "other": "%1 de ventilatoare" }
+}
