@@ -4,6 +4,7 @@
 #   fanctl list                 JSON array of every fan found (no root needed)
 #   fanctl set <id> <percent>   manual speed, 0-100 (root)
 #   fanctl auto <id|all>        hand the fan back to firmware/driver control (root)
+#   fanctl name <id> [name]     name a fan; no name goes back to the default (no root)
 #   fanctl restore              reapply the last setting of every fan (root, run at boot)
 #   fanctl install              install this script as /usr/local/bin/fanctl, a
 #                               sudoers rule so the bar can call it without a password,
@@ -29,6 +30,8 @@ SETTINGS=$SAVE_DIR/settings    # lines of "<stable key><TAB><auto|0-100>"
 HWMON=/sys/class/hwmon
 INSTALL_BIN=/usr/local/bin/fanctl
 SUDOERS=/etc/sudoers.d/fanctl
+# Names are only for display, so they belong to the user rather than to root.
+NAMES_FILE=${XDG_CONFIG_HOME:-${HOME:-/root}/.config}/fanctl/names   # "<stable key><TAB><name>"
 UNIT=/etc/systemd/system/fanctl-restore.service
 RESTORE_WAIT=30                # seconds to wait for drivers to show up at boot
 
@@ -40,10 +43,21 @@ framework_tool_bin() { command -v framework_tool 2>/dev/null || true; }
 
 # ---------------------------------------------------------------- list
 
+declare -A NAMES=()
+load_names() {
+  local key name
+  [[ -r $NAMES_FILE ]] || return 0
+  while IFS=$'\t' read -r key name; do
+    [[ -z $key || -z $name ]] || NAMES[$key]=$name
+  done <"$NAMES_FILE"
+}
+
 emit() { # id label source rpm percent mode controllable note
-  jq -cn --arg id "$1" --arg label "$2" --arg source "$3" --arg rpm "$4" \
+  local name=""
+  (( ${#NAMES[@]} == 0 )) || name=${NAMES[$(stable_key "$1")]:-}
+  jq -cn --arg id "$1" --arg label "${name:-$2}" --arg default "$2" --arg source "$3" --arg rpm "$4" \
     --arg percent "$5" --arg mode "$6" --arg ctl "$7" --arg note "$8" '{
-      id: $id, label: ($label | .[0:48]), source: $source,
+      id: $id, label: ($label | .[0:48]), defaultLabel: ($default | .[0:48]), source: $source,
       rpm: (if $rpm == "" then null else ($rpm | tonumber) end),
       percent: (if $percent == "" then null else ($percent | tonumber) end),
       mode: $mode, controllable: ($ctl == "1"), note: $note }'
@@ -119,6 +133,7 @@ list_thinkpad() {
 }
 
 cmd_list() {
+  load_names
   { list_hwmon; list_framework; list_thinkpad; } | jq -cs '.'
 }
 
@@ -172,6 +187,21 @@ save_setting() { # id value
 
 save_auto_matching() { # key prefix ("" = every saved fan)
   read_settings | awk -F'\t' -v OFS='\t' -v p="$1" 'index($1, p) == 1 { $2 = "auto" } { print $1, $2 }' | write_settings
+}
+
+cmd_name() { # id [name]
+  local id=${1:-} name key tmp
+  [[ $id =~ ^(hwmon[0-9]+/pwm[0-9]+|framework/[0-9]|thinkpad/0)$ ]] || die "unknown fan id"
+  key=$(stable_key "$id")
+  # jq rather than bash, so the length counts characters and not bytes.
+  name=$(jq -rn --arg n "${2:-}" '$n | gsub("[[:cntrl:]]"; " ") | gsub("^ +| +$"; "") | .[0:48]')
+  mkdir -p "${NAMES_FILE%/*}"
+  tmp=$(mktemp "$NAMES_FILE.XXXXXX")
+  {
+    [[ ! -f $NAMES_FILE ]] || awk -F'\t' -v k="$key" '$1 != k' "$NAMES_FILE"
+    [[ -z $name ]] || printf '%s\t%s\n' "$key" "$name"
+  } >"$tmp"
+  mv -f "$tmp" "$NAMES_FILE"
 }
 
 # ---------------------------------------------------------------- set / auto
@@ -360,8 +390,9 @@ case ${1:-} in
   list) cmd_list ;;
   set) shift; cmd_set "$@" ;;
   auto) shift; cmd_auto "$@" ;;
+  name) shift; cmd_name "$@" ;;
   restore) cmd_restore ;;
   install) cmd_install ;;
   uninstall) cmd_uninstall ;;
-  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

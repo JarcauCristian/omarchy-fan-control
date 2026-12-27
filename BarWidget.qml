@@ -41,7 +41,37 @@ Panel {
 
   readonly property bool anyManual: fans.some(f => f.mode === "manual" || f.mode === "full")
 
-  function refresh() { if (!listProc.running) listProc.running = true }
+  // The fan being renamed. The list is left alone meanwhile, since a refresh
+  // rebuilds the rows and would throw away the field being typed in.
+  property string editingId: ""
+  property string nameError: ""
+
+  function startRename(id) {
+    if (id === "" || nameProc.running) return
+    nameError = ""
+    editingId = id
+  }
+
+  function finishRename(id, text) {
+    if (editingId === "" || editingId !== id) return
+    var name = String(text).trim().slice(0, 48)
+    editingId = ""
+    keyCatcher.forceActiveFocus()
+    var f = fans.find(f => f.id === id)
+    if (!f || name === f.label) return
+    // Typing the default again, like clearing the field, drops the name.
+    if (name === f.defaultLabel) name = ""
+    fans = fans.map(f => f.id === id ? Object.assign({}, f, { label: name || f.defaultLabel }) : f)
+    nameProc.command = [localTool, "name", id, name]
+    nameProc.running = true
+  }
+
+  function cancelRename() {
+    editingId = ""
+    keyCatcher.forceActiveFocus()
+  }
+
+  function refresh() { if (editingId === "" && !nameProc.running && !listProc.running) listProc.running = true }
 
   function sanitizeFans(raw) {
     if (!(raw instanceof Array)) return []
@@ -52,6 +82,7 @@ Panel {
       out.push({
         id: f.id,
         label: String(f.label || f.id).slice(0, 48),
+        defaultLabel: String(f.defaultLabel || f.label || f.id).slice(0, 48),
         source: String(f.source || "").slice(0, 48),
         rpm: typeof f.rpm === "number" && isFinite(f.rpm) ? Math.max(0, Math.round(f.rpm)) : null,
         percent: typeof f.percent === "number" && isFinite(f.percent) ? Math.max(0, Math.min(100, Math.round(f.percent))) : null,
@@ -112,6 +143,9 @@ Panel {
   }
 
   function modeText(f) {
+    // Driven at full speed and still not turning: nothing is on this header,
+    // or whatever is there reports no speed.
+    if (f.rpm === 0 && f.percent === 100) return strings.t("noSignal")
     if (f.mode === "manual" && f.percent !== null) return strings.t("mode.manual").arg(Commons.I18n.formatNumber(f.percent))
     if (f.mode === "full") return strings.t("mode.full")
     if (f.mode === "auto") return strings.t("mode.auto")
@@ -121,9 +155,10 @@ Panel {
   onOpenedChanged: if (opened) {
     cursorActive = false
     cursor = 0
+    nameError = ""
     refresh()
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
-  }
+  } else editingId = ""
   onRowCountChanged: if (cursor >= rowCount) cursor = Math.max(0, rowCount - 1)
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -133,11 +168,21 @@ Panel {
     command: [root.localTool, "list"]
     stdout: StdioCollector {
       onStreamFinished: {
+        if (root.editingId !== "" || nameProc.running) return
         var parsed = []
         try { parsed = JSON.parse(String(text || "[]")) } catch (e) { parsed = [] }
         root.fans = root.sanitizeFans(parsed)
         root.loaded = true
       }
+    }
+  }
+
+  Process {
+    id: nameProc
+    stderr: StdioCollector { id: nameErr }
+    onExited: function(exitCode) {
+      root.nameError = exitCode === 0 ? "" : (String(nameErr.text || "").trim().split("\n")[0].slice(0, 160) || String(exitCode))
+      Qt.callLater(root.refresh)
     }
   }
 
@@ -204,6 +249,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
+      blocked: root.editingId !== ""
       onMoveRequested: function(dx, dy) {
         if (dy !== 0) root.moveCursor(dy)
         else if (root.cursorActive && root.cursorId !== "") root.nudge(dx * 5)
@@ -214,6 +260,7 @@ Panel {
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
         if (t === "a" || t === "A") root.cursorId !== "" ? root.setAuto(root.cursorId) : root.setAuto("all")
+        else if (t === "n" || t === "N") root.startRename(root.cursorId)
         else if (t === "r" || t === "R") root.refresh()
       }
 
@@ -290,12 +337,38 @@ Panel {
 
                   Item {
                     width: parent.width
-                    height: Math.max(labels.implicitHeight, autoButton.implicitHeight)
+                    height: Math.max(labels.implicitHeight, autoButton.implicitHeight, nameField.visible ? nameField.implicitHeight : 0)
+
+                    TextField {
+                      id: nameField
+                      anchors.left: parent.left
+                      anchors.right: autoButton.left
+                      anchors.rightMargin: Style.space(8)
+                      anchors.verticalCenter: parent.verticalCenter
+                      visible: root.editingId === fanRow.modelData.id
+                      foreground: Commons.Color.popups.text
+                      maximumLength: 48
+                      placeholderText: fanRow.modelData.defaultLabel
+                      onVisibleChanged: if (visible) {
+                        text = fanRow.modelData.label
+                        selectAll()
+                        // Focus doesn't hold in the pass that shows the field.
+                        Qt.callLater(function() { if (nameField.visible) nameField.forceActiveFocus() })
+                      }
+                      // Taken as keys, not through accepted(): that lets Return
+                      // travel on to the panel, which would set the fan to auto.
+                      Keys.onReturnPressed: root.finishRename(fanRow.modelData.id, text)
+                      Keys.onEnterPressed: root.finishRename(fanRow.modelData.id, text)
+                      Keys.onTabPressed: root.finishRename(fanRow.modelData.id, text)
+                      Keys.onEscapePressed: root.cancelRename()
+                      onEditingFinished: root.finishRename(fanRow.modelData.id, text)
+                    }
 
                     Column {
                       id: labels
+                      visible: !nameField.visible
                       anchors.left: parent.left
-                      anchors.right: autoButton.left
+                      anchors.right: renameButton.left
                       anchors.rightMargin: Style.space(8)
                       anchors.verticalCenter: parent.verticalCenter
 
@@ -321,6 +394,18 @@ Panel {
                         font.family: Style.font.family
                         font.pixelSize: Style.font.body
                       }
+                    }
+
+                    PanelActionButton {
+                      id: renameButton
+                      visible: !nameField.visible
+                      anchors.right: autoButton.left
+                      anchors.rightMargin: Style.space(6)
+                      anchors.verticalCenter: parent.verticalCenter
+                      iconText: "\u{F03EB}"
+                      tooltipText: strings.t("rename")
+                      foreground: Commons.Color.popups.text
+                      onClicked: root.startRename(fanRow.modelData.id)
                     }
 
                     Button {
@@ -373,6 +458,17 @@ Panel {
           wrapMode: Text.Wrap
           textFormat: Text.PlainText
           text: root.needsSetup ? strings.t("setupNeeded").arg(root.localTool) : strings.t("failed").arg(root.errorText)
+          color: Commons.Color.urgent
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+        }
+
+        Text {
+          visible: root.nameError !== ""
+          width: parent.width
+          wrapMode: Text.Wrap
+          textFormat: Text.PlainText
+          text: strings.t("renameFailed").arg(root.nameError)
           color: Commons.Color.urgent
           font.family: Style.font.family
           font.pixelSize: Style.font.body

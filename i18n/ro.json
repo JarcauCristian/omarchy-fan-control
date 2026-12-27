@@ -12,11 +12,14 @@
   "allAuto": "Toate ventilatoarele pe automat",
   "readOnly": "Viteza acestui ventilator doar se poate citi",
   "setupNeeded": "Controlul vitezei necesită o configurare unică: sudo %1 install",
+  "rename": "Redenumește",
+  "renameFailed": "Ventilatorul nu a putut fi redenumit: %1",
+  "noSignal": "Niciun semnal de la ventilator",
   "failed": "Viteza nu a putut fi setată: %1",
   "fanCount": {
     "one": "%1 ventilator",
     "few": "%1 ventilatoare",
     "other": "%1 de ventilatoare"
   },
-  "keys": "↑↓ selectare · ←→ viteză · Enter/A automat · Tab panoul următor"
+  "keys": "↑↓ selectare · ←→ viteză · Enter/A automat · N redenumire · Tab panoul următor"
 }
