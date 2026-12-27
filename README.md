@@ -1,4 +1,4 @@
-# Fans (scr4pp.fans)
+# Fan Control
 
 Omarchy bar widget that detects the fans in the machine, shows their speed, and
 sets them manually or back to automatic.
