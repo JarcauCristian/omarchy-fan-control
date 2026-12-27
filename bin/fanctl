@@ -4,9 +4,11 @@
 #   fanctl list                 JSON array of every fan found (no root needed)
 #   fanctl set <id> <percent>   manual speed, 0-100 (root)
 #   fanctl auto <id|all>        hand the fan back to firmware/driver control (root)
-#   fanctl install              install this script as /usr/local/bin/fanctl and
-#                               a sudoers rule so the bar can call it without a password
-#   fanctl uninstall            remove both again
+#   fanctl restore              reapply the last setting of every fan (root, run at boot)
+#   fanctl install              install this script as /usr/local/bin/fanctl, a
+#                               sudoers rule so the bar can call it without a password,
+#                               and a service that restores the settings at boot
+#   fanctl uninstall            remove all of it again
 #
 # Backends:
 #   hwmon     any kernel hwmon driver exposing pwmN (+ pwmN_enable): nct67xx, it87,
@@ -21,10 +23,14 @@ set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/bin
 export LC_ALL=C
 
-STATE_DIR=/run/fanctl
+STATE_DIR=/run/fanctl          # this boot only: what to return to on "auto"
+SAVE_DIR=/var/lib/fanctl       # kept across reboots: the last setting per fan
+SETTINGS=$SAVE_DIR/settings    # lines of "<stable key><TAB><auto|0-100>"
 HWMON=/sys/class/hwmon
 INSTALL_BIN=/usr/local/bin/fanctl
 SUDOERS=/etc/sudoers.d/fanctl
+UNIT=/etc/systemd/system/fanctl-restore.service
+RESTORE_WAIT=30                # seconds to wait for drivers to show up at boot
 
 die() { echo "fanctl: $*" >&2; exit 1; }
 need_root() { [[ $EUID -eq 0 ]] || die "must run as root (sudo $INSTALL_BIN $*)"; }
@@ -116,6 +122,58 @@ cmd_list() {
   { list_hwmon; list_framework; list_thinkpad; } | jq -cs '.'
 }
 
+# ---------------------------------------------------------------- saved settings
+
+# hwmonN numbers change between boots, so hwmon fans are saved under the chip
+# name and its device instead, e.g. "hwmon:nct6798:nct6775.656:pwm2".
+stable_key() { # id
+  local h dev
+  if [[ $1 =~ ^(hwmon[0-9]+)/(pwm[0-9]+)$ ]]; then
+    h="$HWMON/${BASH_REMATCH[1]}"
+    dev=$(readlink -f "$h/device" 2>/dev/null) || dev=virtual
+    printf 'hwmon:%s:%s:%s' "$(readf "$h/name" || echo unknown)" "${dev##*/}" "${BASH_REMATCH[2]}"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+find_by_key() { # stable key -> current id; fails when the fan isn't there (yet)
+  local h id
+  case $1 in
+    hwmon:*)
+      for h in "$HWMON"/hwmon*; do
+        id="${h##*/}/${1##*:}"
+        [[ -e $HWMON/$id && $(stable_key "$id") == "$1" ]] && { echo "$id"; return 0; }
+      done
+      return 1 ;;
+    framework/[0-9]) is_framework && echo "$1" ;;
+    thinkpad/0) [[ -e /proc/acpi/ibm/fan ]] && echo "$1" ;;
+    *) return 1 ;;
+  esac
+}
+
+lock() { mkdir -p -m 0755 "$STATE_DIR"; exec 9>"$STATE_DIR/lock"; flock 9; }
+unlock() { exec 9>&-; }
+
+# Pipe the new content of the settings file in; it replaces the old atomically.
+write_settings() {
+  local tmp
+  mkdir -p -m 0755 "$SAVE_DIR"
+  tmp=$(mktemp "$SAVE_DIR/.settings.XXXXXX")
+  cat >"$tmp"; chmod 0644 "$tmp"; mv -f "$tmp" "$SETTINGS"
+}
+
+read_settings() { [[ ! -f $SETTINGS ]] || cat "$SETTINGS"; }
+
+save_setting() { # id value
+  local key; key=$(stable_key "$1")
+  { read_settings | awk -F'\t' -v k="$key" '$1 != k'; printf '%s\t%s\n' "$key" "$2"; } | write_settings
+}
+
+save_auto_matching() { # key prefix ("" = every saved fan)
+  read_settings | awk -F'\t' -v OFS='\t' -v p="$1" 'index($1, p) == 1 { $2 = "auto" } { print $1, $2 }' | write_settings
+}
+
 # ---------------------------------------------------------------- set / auto
 
 parse_pct() {
@@ -138,6 +196,9 @@ set_hwmon() { # hwmonN pwmM pct
 auto_hwmon() {
   local p="$HWMON/$1/$2" key="$STATE_DIR/$1-$2.enable" orig=2
   [[ -e ${p}_enable ]] || return 0
+  # Already automatic and never touched by us: keep the firmware's own auto
+  # mode (nct67xx has several) rather than forcing mode 2.
+  [[ ! -f $key && $(readf "${p}_enable" || true) =~ ^([2-9]|[1-9][0-9]+)$ ]] && return 0
   [[ -f $key ]] && orig=$(readf "$key")
   [[ $orig =~ ^[0-9]+$ && $orig != 1 && $orig != 0 ]] || orig=2
   echo "$orig" >"${p}_enable"
@@ -158,23 +219,42 @@ auto_framework() {
 
 thinkpad_write() { echo "level $1" >/proc/acpi/ibm/fan; }
 
-cmd_set() {
-  need_root "$@"
-  local id=${1:-} pct; pct=$(parse_pct "${2:-x}")
-  if [[ $id =~ ^(hwmon[0-9]+)/(pwm[0-9]+)$ ]]; then
-    set_hwmon "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$pct"
-  elif [[ $id =~ ^framework/([0-9])$ ]]; then
-    set_framework "${BASH_REMATCH[1]}" "$pct"
-  elif [[ $id == thinkpad/0 ]]; then
-    thinkpad_write $(( (pct * 7 + 50) / 100 ))
+apply_set() { # id pct
+  if [[ $1 =~ ^(hwmon[0-9]+)/(pwm[0-9]+)$ ]]; then
+    set_hwmon "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$2"
+  elif [[ $1 =~ ^framework/([0-9])$ ]]; then
+    set_framework "${BASH_REMATCH[1]}" "$2"
+  elif [[ $1 == thinkpad/0 ]]; then
+    thinkpad_write $(( ($2 * 7 + 50) / 100 ))
   else
     die "unknown fan id"
   fi
 }
 
+apply_auto() { # id
+  if [[ $1 =~ ^(hwmon[0-9]+)/(pwm[0-9]+)$ ]]; then
+    auto_hwmon "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  elif [[ $1 =~ ^framework/[0-9]$ ]]; then
+    auto_framework
+  elif [[ $1 == thinkpad/0 ]]; then
+    thinkpad_write auto
+  else
+    die "unknown fan id"
+  fi
+}
+
+cmd_set() {
+  need_root "$@"
+  local id=${1:-} pct; pct=$(parse_pct "${2:-x}")
+  lock
+  apply_set "$id" "$pct"
+  save_setting "$id" "$pct"
+}
+
 cmd_auto() {
   need_root "$@"
-  local id=${1:-}
+  local id=${1:-} k
+  lock
   if [[ $id == all ]]; then
     for k in "$STATE_DIR"/hwmon*-pwm*.enable; do
       [[ -e $k ]] || continue
@@ -183,15 +263,57 @@ cmd_auto() {
     done
     is_framework && [[ -n $(framework_tool_bin) ]] && auto_framework
     [[ -w /proc/acpi/ibm/fan ]] && thinkpad_write auto || true
-  elif [[ $id =~ ^(hwmon[0-9]+)/(pwm[0-9]+)$ ]]; then
-    auto_hwmon "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
-  elif [[ $id =~ ^framework/[0-9]$ ]]; then
-    auto_framework
-  elif [[ $id == thinkpad/0 ]]; then
-    thinkpad_write auto
+    save_auto_matching ""
   else
-    die "unknown fan id"
+    apply_auto "$id"
+    save_setting "$id" auto
+    # framework_tool can only return all fans to auto together.
+    [[ $id != framework/* ]] || save_auto_matching framework/
   fi
+}
+
+# Drivers can load after this starts, so keep looking for the fans still
+# missing. The settings are re-read each round so a change made from the bar in
+# the meantime wins, and one failing fan doesn't stop the others.
+cmd_restore() {
+  need_root restore
+  local key value id missing failed=0 deadline=$((SECONDS + RESTORE_WAIT))
+  local -A done_keys=()
+  while :; do
+    missing=()
+    lock
+    while IFS=$'\t' read -r key value; do
+      [[ -n $key && -z ${done_keys[$key]:-} ]] || continue
+      if ! id=$(find_by_key "$key"); then missing+=("$key"); continue; fi
+      done_keys[$key]=1
+      if [[ $value == auto ]]; then
+        ( apply_auto "$id" ) || { echo "fanctl: could not restore $key" >&2; failed=1; continue; }
+      elif [[ $value =~ ^[0-9]{1,3}$ ]] && (( 10#$value <= 100 )); then
+        ( apply_set "$id" "$((10#$value))" ) || { echo "fanctl: could not restore $key" >&2; failed=1; continue; }
+      else
+        echo "fanctl: ignoring invalid setting for $key" >&2; continue
+      fi
+      echo "restored $key: $value"
+    done < <(read_settings)
+    unlock
+    (( ${#missing[@]} > 0 && SECONDS < deadline )) || break
+    sleep 1
+  done
+  (( ${#missing[@]} == 0 )) || echo "fanctl: not found: ${missing[*]}" >&2
+  return "$failed"
+}
+
+# Speeds set before settings were kept (older fanctl) would be missing from the
+# file, so install records what is in effect now.
+save_current() {
+  local id pct
+  lock
+  while IFS=$'\t' read -r id pct; do
+    [[ -e $STATE_DIR/${id/\//-}.enable || $id != hwmon* ]] || continue
+    read_settings | awk -F'\t' -v k="$(stable_key "$id")" '$1 == k { f = 1 } END { exit !f }' && continue
+    save_setting "$id" "$pct"
+  done < <(cmd_list | jq -r '.[] | select(.controllable and .mode == "manual" and .percent != null) | [.id, .percent] | @tsv')
+  unlock
 }
 
 # ---------------------------------------------------------------- install
@@ -205,20 +327,41 @@ cmd_install() {
   printf '%s ALL=(root) NOPASSWD: %s set *, %s auto *\n' "$user" "$INSTALL_BIN" "$INSTALL_BIN" >"$tmp"
   visudo -cf "$tmp" >/dev/null || { rm -f "$tmp"; die "sudoers rule failed validation"; }
   install -m 0440 -o root -g root "$tmp" "$SUDOERS"; rm -f "$tmp"
-  echo "installed $INSTALL_BIN and $SUDOERS"
+  cat >"$UNIT" <<EOF
+[Unit]
+Description=Restore the last fan settings
+After=systemd-modules-load.service
+
+[Service]
+# exec, not oneshot: waiting for a missing fan must not hold up the boot.
+Type=exec
+ExecStart=$INSTALL_BIN restore
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 0644 "$UNIT"
+  save_current
+  systemctl daemon-reload
+  systemctl enable --quiet "${UNIT##*/}"
+  echo "installed $INSTALL_BIN, $SUDOERS and $UNIT"
 }
 
 cmd_uninstall() {
   need_root uninstall
-  rm -f "$INSTALL_BIN" "$SUDOERS"
-  echo "removed $INSTALL_BIN and $SUDOERS"
+  systemctl disable --quiet "${UNIT##*/}" 2>/dev/null || true
+  rm -f "$INSTALL_BIN" "$SUDOERS" "$UNIT"
+  rm -rf "$SAVE_DIR"
+  systemctl daemon-reload
+  echo "removed $INSTALL_BIN, $SUDOERS, $UNIT and $SAVE_DIR"
 }
 
 case ${1:-} in
   list) cmd_list ;;
   set) shift; cmd_set "$@" ;;
   auto) shift; cmd_auto "$@" ;;
+  restore) cmd_restore ;;
   install) cmd_install ;;
   uninstall) cmd_uninstall ;;
-  *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

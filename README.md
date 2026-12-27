@@ -21,10 +21,18 @@ Reading speeds needs nothing. Setting them needs root once:
 
 ```bash
 sudo pacman -S --needed framework-system   # Framework laptops only
-sudo ~/.config/omarchy/plugins/scr4pp.fans/bin/fanctl install
+sudo ~/.config/omarchy/plugins/omarchy-fan-control/bin/fanctl install
 ```
 
 `install` copies `fanctl` to `/usr/local/bin/fanctl` (root-owned) and adds
 `/etc/sudoers.d/fanctl`, letting your user run only `fanctl set` / `fanctl auto`
 without a password. Re-run it after changing `bin/fanctl`. `fanctl uninstall`
-removes both.
+removes everything again.
+
+## Settings after a reboot
+
+The last setting of each fan (auto, or manual with its percentage) is saved in
+`/var/lib/fanctl/settings`. `install` also enables `fanctl-restore.service`,
+which reapplies them at boot. Fans are saved by chip and device, not by `hwmonN`
+number, since those numbers can change between boots. To see what it did:
+`journalctl -b -u fanctl-restore`.
