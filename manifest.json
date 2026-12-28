@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "id": "scr4pp.fans",
+  "id": "jsc.fans",
   "name": "Fans",
   "version": "1.0.0",
-  "author": "scr4pp",
+  "author": "jsc",
   "license": "MIT",
   "description": "Detects the fans in this machine, shows their speed, and sets them manually or back to automatic.",
   "kinds": [
